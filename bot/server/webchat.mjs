@@ -110,7 +110,7 @@ export function createWebChat({ turn, lane, log, now = () => Date.now() }) {
     const chatId = 'w' + session
     const messages = []
     const day = new Date(t + 3 * 3600e3).toISOString().slice(0, 10)
-    await lane(chatId, async () => {
+    const result = await lane(chatId, async () => {
       inbox.set(chatId, messages)
       try {
         const p = await turn.handle(update(chatId, body), { llmBlocked: usedToday(ip, day) >= LIMITS.modelPerIpDay })
@@ -118,10 +118,12 @@ export function createWebChat({ turn, lane, log, now = () => Date.now() }) {
           modelUse.set(ip, { day, n: usedToday(ip, day) + p.llmCalls })
           if (modelUse.size > 5000) modelUse.delete(modelUse.keys().next().value)
         }
+        return p
       } finally {
         inbox.delete(chatId)
       }
     })
+    if (result?.mailFailed) return { status: 503, body: { ok: false, error: 'почта временно недоступна, попробуйте отправить ещё раз' } }
     return { status: 200, body: { ok: true, messages } }
   }
 

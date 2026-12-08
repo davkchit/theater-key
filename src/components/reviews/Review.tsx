@@ -5,7 +5,7 @@ import { BTN, WRAP } from '../home2/parts'
 import { Torn, TornSheet } from '../home2/paper'
 import { SPRING } from '../home2/motion'
 import { SwallowIcon } from '../ui/SwallowIcon'
-import { markReviewAsked, reviewDue, watchTicketClicks } from '../../lib/reviewNudge'
+import { markReviewAsked } from '../../lib/reviewNudge'
 import yandexIcon from '../../../assets/icon-yandex-maps.svg'
 import gisIcon from '../../../assets/icon-2gis.png'
 
@@ -81,36 +81,10 @@ export function ReviewBand({ red = false }: { red?: boolean }) {
 const preview = () =>
   REVIEW_LINKS.length > 0 && typeof window !== 'undefined' && /[?&]otzyv/.test(window.location.href)
 
-/** The once-only invitation over the blurred page, a few seconds after it opens. */
+/** The invitation opens only through the explicit review preview link. */
 export function ReviewInvite() {
   const [show, setShow] = useState(preview)
   const reduce = useReducedMotion()
-
-  useEffect(() => watchTicketClicks(), [])
-  // a few seconds in, and only once the first screen is scrolled past: on
-  // the homepage it would otherwise sit right on the hero's ticket button
-  useEffect(() => {
-    if (!REVIEW_LINKS.length || preview() || !reviewDue()) return
-    let waited = false
-    let scrolled = false
-    const maybe = () => waited && scrolled && setShow(true)
-    const onScroll = () => {
-      if (window.scrollY > window.innerHeight * 0.8) {
-        scrolled = true
-        maybe()
-      }
-    }
-    const t = setTimeout(() => {
-      waited = true
-      maybe()
-    }, 5000)
-    window.addEventListener('scroll', onScroll, { passive: true })
-    onScroll()
-    return () => {
-      clearTimeout(t)
-      window.removeEventListener('scroll', onScroll)
-    }
-  }, [])
 
   const close = () => {
     markReviewAsked()
@@ -187,7 +161,7 @@ export function ReviewInvite() {
               <button
                 type="button"
                 onClick={close}
-                className="text-ink/70 hover:text-ink mt-6 text-[15px] underline underline-offset-4"
+                className="border-ink text-ink mt-6 min-h-11 rounded-md border-2 px-5 font-semibold"
               >
                 Не сейчас
               </button>

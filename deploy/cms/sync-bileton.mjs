@@ -18,6 +18,7 @@
 //
 //   node deploy/cms/sync-bileton.mjs [status.json]
 import fs from 'node:fs'
+import path from 'node:path'
 import {
   biletonTitle,
   dropNotOnBileton,
@@ -127,8 +128,14 @@ if (JSON.stringify(afisha.items) !== before || newShows.length) {
 }
 
 if (STATUS) {
+  const checkedAt = new Date().toISOString()
   fs.writeFileSync(
     STATUS,
-    JSON.stringify({ checkedAt: new Date().toISOString(), today, shows: synced.length, sessions, errors, changes, removed, newShows }, null, 2) + '\n',
+    JSON.stringify({ checkedAt, today, shows: synced.length, sessions, errors, changes, removed, newShows }, null, 2) + '\n',
   )
+  const publicStatus = path.join(path.dirname(STATUS), 'afisha-status.json')
+  const temporaryStatus = publicStatus + '.tmp'
+  const available = errors.length === 0 && (all !== null || synced.length > 0)
+  fs.writeFileSync(temporaryStatus, JSON.stringify({ available, checkedAt }) + '\n')
+  fs.renameSync(temporaryStatus, publicStatus)
 }

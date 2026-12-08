@@ -24,6 +24,12 @@ SITE {
         format json
     }
 
+    handle /afisha-status.json {
+        root * /opt/kluch/cms
+        header Cache-Control "no-store"
+        file_server
+    }
+
     # the bot: chat on the site, forms
     handle /api/* {
         reverse_proxy 127.0.0.1:8787

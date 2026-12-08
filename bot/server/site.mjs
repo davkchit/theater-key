@@ -11,6 +11,7 @@
 // hour. The site checks the same things first; this is the check that counts.
 
 import { leadLetter } from './mail.mjs'
+import { trackerLead } from './tracker.mjs'
 
 const FORMS = {
   course: { what: (f) => 'Курсы' + (f['Курс'] ? ' (' + f['Курс'].toLowerCase() + ')' : ''), phone: true },
@@ -35,7 +36,7 @@ function rateLimiter() {
   }
 }
 
-export function createSiteApi({ env, lib, store, getKnowledge, send, log, now = () => Date.now() }) {
+export function createSiteApi({ env, lib, store, getKnowledge, send, log, sendWebsiteMail, trackerEnabled = false, now = () => Date.now() }) {
   const ADMIN = env.ADMIN_CHAT_ID ? String(env.ADMIN_CHAT_ID) : ''
   const allow = rateLimiter()
 
@@ -109,6 +110,15 @@ export function createSiteApi({ env, lib, store, getKnowledge, send, log, now = 
       direction: what,
       answers: Object.entries(fields).filter(([k]) => !SKIP_KEYS.has(k)).map(([k, v]) => k + ': ' + v),
     }
+    if (sendWebsiteMail) {
+      try {
+        await sendWebsiteMail(leadLetter(l, 'new', at))
+      } catch {
+        log('не удалось отправить заявку с сайта по почте')
+        return bad(503, 'почта временно недоступна, попробуйте отправить ещё раз')
+      }
+      return { status: 200, body: { ok: true, id: l.id } }
+    }
     const plan = {
       chats: [],
       statuses: [],
@@ -117,8 +127,9 @@ export function createSiteApi({ env, lib, store, getKnowledge, send, log, now = 
         lead_id: l.id, created_at: at, updated_at: at, status: 'новая', status_by: '', chat_id: '',
         source: 'сайт', name, phone, children: '', questions: '', nudges: '0', direction: what, answers: l.answers.join(' | '),
       }],
-      mail: [{ at, ...leadLetter(l, 'new', at) }],
-      tg: ADMIN ? [{ method: 'sendMessage', payload: lib.msg(ADMIN, '🆕 Заявка с сайта\n\n' + lib.adminLeadText(l), lib.adminLeadKeyboard(l.id)) }] : [],
+      mail: trackerEnabled ? [] : [{ at, ...leadLetter(l, 'new', at) }],
+      tracker: trackerEnabled ? [trackerLead(l, 'new', at)] : [],
+      tg: ADMIN && !trackerEnabled ? [{ method: 'sendMessage', payload: lib.msg(ADMIN, '🆕 Заявка с сайта\n\n' + lib.adminLeadText(l), lib.adminLeadKeyboard(l.id)) }] : [],
     }
     store.commit(plan)
     log('заявка с сайта:', what, '·', l.id)

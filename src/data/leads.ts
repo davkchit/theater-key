@@ -38,7 +38,7 @@ export async function submitLead(
   // the server's own words for the fixable cases ("приём заявок закрыт",
   // "слишком много заявок подряд"), the generic message otherwise
   throw new Error(
-    res.status === 409 || res.status === 429
+    res.status === 409 || res.status === 429 || res.status === 503
       ? `${body?.error ?? 'Сейчас заявку не принять'}. Телефон: ${PHONE}.`
       : LEAD_FAILED,
   )

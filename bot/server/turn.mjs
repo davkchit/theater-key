@@ -13,10 +13,20 @@
 
 import { devMail, feedbackLetter, leadLetter } from './mail.mjs'
 import { journalRow, mask } from './journal.mjs'
+import { trackerFeedback, trackerLead } from './tracker.mjs'
 
-export function createTurn({ env, lib, store, getKnowledge, llm, send, log, now = () => Date.now() }) {
+export function createTurn({ env, lib, store, getKnowledge, llm, send, log, sendWebsiteMail, trackerEnabled = false, now = () => Date.now() }) {
   const ADMIN = env.ADMIN_CHAT_ID ? String(env.ADMIN_CHAT_ID) : ''
   const useParser = env.BOT_PARSER !== '0'
+  const webSessions = new Map()
+  const webSessionTtl = 30 * 60_000
+  if (sendWebsiteMail) {
+    setInterval(() => {
+      for (const [id, session] of webSessions) {
+        if (session.expires <= now()) webSessions.delete(id)
+      }
+    }, 60_000).unref()
+  }
   const contentOf = (r) => (r && r.choices && r.choices[0] && r.choices[0].message ? r.choices[0].message.content || '' : '')
 
   // An answer that hit the token limit ends mid-word. Better to give the person
@@ -32,11 +42,15 @@ export function createTurn({ env, lib, store, getKnowledge, llm, send, log, now 
   // What this turn writes and sends, in one place (the "Итог хода" node).
   function plan(res) {
     const at = new Date(now()).toISOString()
-    const p = { chats: [], leads: [], statuses: [], unanswered: [], mail: [], tg: [] }
+    const p = { chats: [], leads: [], statuses: [], unanswered: [], mail: [], tracker: [], tg: [] }
     // a lead from the chat window on the site runs through the same bot logic,
     // which labels every lead «бот»; the chat id tells where it really came from
     const sourceOf = (lead) => (/^w[a-z0-9]+$/.test(String(lead.chatId)) ? 'чат на сайте' : lead.source || 'бот')
-    const letter = (lead, kind) => p.mail.push({ at, ...leadLetter({ ...lead, source: sourceOf(lead) }, kind, at) })
+    const deliverLead = (lead, kind) => {
+      const data = { ...lead, source: sourceOf(lead) }
+      if (trackerEnabled) p.tracker.push(trackerLead(data, kind, at))
+      else p.mail.push({ at, ...leadLetter(data, kind, at) })
+    }
     if (res.answerCallback) p.tg.push({ method: 'answerCallbackQuery', payload: res.answerCallback })
     for (const m of res.out) p.tg.push({ method: 'sendMessage', payload: m })
     if (res.state) p.chats.push({ chat_id: String(res.state.chatId), state: JSON.stringify(res.state), updated_at: at })
@@ -62,17 +76,18 @@ export function createTurn({ env, lib, store, getKnowledge, llm, send, log, now 
           row.status_by = ''
         }
         p.leads.push(row)
-        letter(l, e.isNew ? 'new' : /Напоминает/.test(e.notice || '') ? 'nudge' : 'more')
-        if (ADMIN) p.tg.push({ method: 'sendMessage', payload: lib.msg(ADMIN, (e.notice ? e.notice + '\n\n' : '') + lib.adminLeadText({ ...l, source: sourceOf(l) }), lib.adminLeadKeyboard(l.id)) })
+        deliverLead(l, e.isNew ? 'new' : /Напоминает/.test(e.notice || '') ? 'nudge' : 'more')
+        if (ADMIN && !trackerEnabled) p.tg.push({ method: 'sendMessage', payload: lib.msg(ADMIN, (e.notice ? e.notice + '\n\n' : '') + lib.adminLeadText({ ...l, source: sourceOf(l) }), lib.adminLeadKeyboard(l.id)) })
       } else if (e.type === 'leadCancel') {
         p.statuses.push({ lead_id: e.lead.id, status: 'отменена клиентом', status_by: 'клиент', updated_at: at })
-        letter(e.lead, 'cancel')
-        if (ADMIN) p.tg.push({ method: 'sendMessage', payload: lib.msg(ADMIN, '❌ Клиент отменил заявку, звонить не нужно\n\n' + lib.adminLeadText(e.lead)) })
+        deliverLead(e.lead, 'cancel')
+        if (ADMIN && !trackerEnabled) p.tg.push({ method: 'sendMessage', payload: lib.msg(ADMIN, '❌ Клиент отменил заявку, звонить не нужно\n\n' + lib.adminLeadText(e.lead)) })
       } else if (e.type === 'leadStatus') {
         p.statuses.push({ lead_id: e.leadId, status: e.status, status_by: e.by || '', updated_at: at })
         p.tg.push({ method: 'editMessageText', payload: { chat_id: e.adminChatId, message_id: e.adminMessageId, text: e.text, reply_markup: lib.adminLeadKeyboard(e.leadId) } })
       } else if (e.type === 'feedback') {
-        p.mail.push({ at, ...feedbackLetter(e.text, e.at) })
+        if (trackerEnabled) p.tracker.push(trackerFeedback(e))
+        else p.mail.push({ at, ...feedbackLetter(e.text, e.at) })
       } else if (e.type === 'unanswered') {
         p.unanswered.push({ asked_at: e.at, chat_id: String(e.chatId), question: e.question })
       } else if (e.type === 'devAlert') {
@@ -90,9 +105,13 @@ export function createTurn({ env, lib, store, getKnowledge, llm, send, log, now 
     if (ev.kind === 'ignore') return null
 
     const knowledge = getKnowledge()
-    const saved = store.getChat(ev.chatId)
+    const web = Boolean(sendWebsiteMail && /^w[a-z0-9]+$/.test(String(ev.chatId)))
+    const session = web ? webSessions.get(ev.chatId) : null
+    const saved = web
+      ? (session?.expires > now() ? structuredClone(session.state) : null)
+      : store.getChat(ev.chatId)
     let global = store.getKv('usage')
-    const cfg = { nowMs: now(), adminChatId: ADMIN, useParser, llmBlocked: Boolean(meta.llmBlocked) }
+    const cfg = { nowMs: now(), adminChatId: web || trackerEnabled ? '' : ADMIN, useParser, llmBlocked: Boolean(meta.llmBlocked) }
     let llmCalls = 0
 
     let res = lib.decide(ev, saved, global, knowledge, cfg)
@@ -121,7 +140,7 @@ export function createTurn({ env, lib, store, getKnowledge, llm, send, log, now 
         parsed = lib.parseTurnReply(contentOf(raw), res.parse.userText)
       } catch (e) {
         parseFailed = true
-        log('разбор намерения не удался:', e.message)
+        log('разбор намерения не удался:', web ? 'веб-чат' : e.message)
       }
       res = lib.decide(ev, saved, global, knowledge, { ...cfg, useParser: true, parsed })
       if (res.global) { global = res.global; store.putKv('usage', global) }
@@ -149,7 +168,7 @@ export function createTurn({ env, lib, store, getKnowledge, llm, send, log, now 
         res.effects = res.effects.concat(fin.effects)
       } catch (e) {
         modelFailed = true
-        log('модель не ответила:', e.message)
+        log('модель не ответила:', web ? 'веб-чат' : e.message)
         const ctx = res.model.ctx || {}
         // a form's buttons come along even without a reprompt text: in the
         // consent step they are all there is
@@ -160,6 +179,30 @@ export function createTurn({ env, lib, store, getKnowledge, llm, send, log, now 
         res.effects.push({ type: 'devAlert', text: 'Модель не ответила: ' + String(e.message).slice(0, 300) })
       }
       res.model = null
+    }
+
+    if (web) {
+      const at = new Date(now()).toISOString()
+      try {
+        for (const effect of res.effects) {
+          if (effect.type === 'feedback') {
+            await sendWebsiteMail(feedbackLetter(effect.text, effect.at))
+          } else if (effect.type === 'leadSave' || effect.type === 'leadCancel') {
+            const kind = effect.type === 'leadCancel' ? 'cancel' : effect.isNew ? 'new' : /Напоминает/.test(effect.notice || '') ? 'nudge' : 'more'
+            await sendWebsiteMail(leadLetter({ ...effect.lead, source: 'чат на сайте' }, kind, at))
+          }
+        }
+      } catch {
+        log('не удалось отправить письмо из веб-чата')
+        return { llmCalls, mailFailed: true }
+      }
+      if (res.state) {
+        webSessions.delete(ev.chatId)
+        webSessions.set(ev.chatId, { state: res.state, expires: now() + webSessionTtl })
+        if (webSessions.size > 5000) webSessions.delete(webSessions.keys().next().value)
+      }
+      for (const payload of res.out) await send({ method: 'sendMessage', payload })
+      return { llmCalls }
     }
 
     // storage first, Telegram last: a message is never sent for a turn whose

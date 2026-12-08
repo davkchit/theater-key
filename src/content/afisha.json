@@ -83,22 +83,6 @@
       "ticketUrl": "https://bileton.ru/widget/teatr_kluch/event/?id_event=277361"
     },
     {
-      "date": "2026-11-28",
-      "title": "Никаких последствий",
-      "age": "16+",
-      "time": "18:00",
-      "band": "paper",
-      "ticketUrl": "https://bileton.ru/widget/teatr_kluch/event/?id_event=272480"
-    },
-    {
-      "date": "2026-11-29",
-      "title": "Симон",
-      "age": "18+",
-      "time": "18:00",
-      "band": "red",
-      "ticketUrl": "https://bileton.ru/widget/teatr_kluch/event/?id_event=272481"
-    },
-    {
       "date": "2026-12-05",
       "title": "Лариса",
       "time": "18:00",
@@ -113,6 +97,142 @@
       "age": "12+",
       "band": "paper",
       "ticketUrl": "https://bileton.ru/widget/teatr_kluch/event/?id_event=277362"
+    },
+    {
+      "date": "2026-12-13",
+      "title": "Симон",
+      "time": "18:00",
+      "age": "18+",
+      "band": "paper",
+      "ticketUrl": "https://bileton.ru/widget/teatr_kluch/event/?id_event=284298"
+    },
+    {
+      "date": "2026-12-27",
+      "title": "Никаких последствий",
+      "time": "18:00",
+      "age": "16+",
+      "band": "paper",
+      "ticketUrl": "https://bileton.ru/widget/teatr_kluch/event/?id_event=284299"
+    },
+    {
+      "date": "2027-01-17",
+      "title": "Симон",
+      "time": "18:00",
+      "age": "18+",
+      "band": "paper",
+      "ticketUrl": "https://bileton.ru/widget/teatr_kluch/event/?id_event=284300"
+    },
+    {
+      "date": "2027-01-24",
+      "title": "Бесконечный апрель",
+      "time": "15:00",
+      "age": "12+",
+      "band": "paper",
+      "ticketUrl": "https://bileton.ru/widget/teatr_kluch/event/?id_event=284302"
+    },
+    {
+      "date": "2027-01-30",
+      "title": "Никаких последствий",
+      "time": "18:00",
+      "age": "16+",
+      "band": "paper",
+      "ticketUrl": "https://bileton.ru/widget/teatr_kluch/event/?id_event=284303"
+    },
+    {
+      "date": "2027-01-31",
+      "title": "Симон",
+      "time": "18:00",
+      "age": "18+",
+      "band": "paper",
+      "ticketUrl": "https://bileton.ru/widget/teatr_kluch/event/?id_event=284304"
+    },
+    {
+      "date": "2027-02-13",
+      "title": "Никаких последствий",
+      "time": "18:00",
+      "age": "16+",
+      "band": "paper",
+      "ticketUrl": "https://bileton.ru/widget/teatr_kluch/event/?id_event=284306"
+    },
+    {
+      "date": "2027-02-14",
+      "title": "Симон",
+      "time": "18:00",
+      "age": "18+",
+      "band": "paper",
+      "ticketUrl": "https://bileton.ru/widget/teatr_kluch/event/?id_event=284307"
+    },
+    {
+      "date": "2027-02-21",
+      "title": "Ева Кюн» (по мотивам повести Л.Будагоской)",
+      "time": "15:00",
+      "age": "12+",
+      "band": "paper",
+      "ticketUrl": "https://bileton.ru/widget/teatr_kluch/event/?id_event=284309"
+    },
+    {
+      "date": "2027-02-27",
+      "title": "Никаких последствий",
+      "time": "18:00",
+      "age": "16+",
+      "band": "paper",
+      "ticketUrl": "https://bileton.ru/widget/teatr_kluch/event/?id_event=284310"
+    },
+    {
+      "date": "2027-03-13",
+      "title": "Никаких последствий",
+      "time": "18:00",
+      "age": "16+",
+      "band": "paper",
+      "ticketUrl": "https://bileton.ru/widget/teatr_kluch/event/?id_event=284312"
+    },
+    {
+      "date": "2027-04-03",
+      "title": "Симон",
+      "time": "18:00",
+      "age": "18+",
+      "band": "paper",
+      "ticketUrl": "https://bileton.ru/widget/teatr_kluch/event/?id_event=284313"
+    },
+    {
+      "date": "2027-04-04",
+      "title": "Бесконечный апрель",
+      "time": "15:00",
+      "age": "12+",
+      "band": "paper",
+      "ticketUrl": "https://bileton.ru/widget/teatr_kluch/event/?id_event=284314"
+    },
+    {
+      "date": "2027-04-10",
+      "title": "Никаких последствий",
+      "time": "18:00",
+      "age": "16+",
+      "band": "paper",
+      "ticketUrl": "https://bileton.ru/widget/teatr_kluch/event/?id_event=284315"
+    },
+    {
+      "date": "2027-04-11",
+      "title": "Ева Кюн» (по мотивам повести Л.Будагоской)",
+      "time": "15:00",
+      "age": "12+",
+      "band": "paper",
+      "ticketUrl": "https://bileton.ru/widget/teatr_kluch/event/?id_event=284316"
+    },
+    {
+      "date": "2027-05-29",
+      "title": "Никаких последствий",
+      "time": "18:00",
+      "age": "16+",
+      "band": "paper",
+      "ticketUrl": "https://bileton.ru/widget/teatr_kluch/event/?id_event=284319"
+    },
+    {
+      "date": "2027-05-30",
+      "title": "Симон",
+      "time": "18:00",
+      "age": "18+",
+      "band": "paper",
+      "ticketUrl": "https://bileton.ru/widget/teatr_kluch/event/?id_event=284320"
     }
   ]
 }

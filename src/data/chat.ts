@@ -7,6 +7,7 @@ import { PHONE } from './contacts'
 const API = (import.meta.env.VITE_API_BASE ?? '').replace(/\/$/, '')
 const STORE_KEY = 'kluch-chat-v1'
 const KEEP_MESSAGES = 60
+let activeChat: Saved | undefined
 
 export interface ChatButton {
   text: string
@@ -43,27 +44,17 @@ function newSession(): string {
   return Array.from(bytes, (b) => (b % 36).toString(36)).join('') + Date.now().toString(36).slice(-5)
 }
 
-// storage can be missing (private mode, blocked site data): the chat still
-// works, it just does not survive a reload
 export function loadChat(): Saved {
   try {
-    const raw = localStorage.getItem(STORE_KEY)
-    if (raw) {
-      const s = JSON.parse(raw) as Saved
-      if (s && typeof s.session === 'string' && Array.isArray(s.messages)) return { session: s.session, messages: s.messages, chips: s.chips ?? [] }
-    }
+    localStorage.removeItem(STORE_KEY)
   } catch {
-    // fall through to a fresh chat
+    // Storage may be disabled by the browser.
   }
-  return { session: newSession(), messages: [], chips: [] }
+  return activeChat ?? freshChat()
 }
 
 export function saveChat(s: Saved): void {
-  try {
-    localStorage.setItem(STORE_KEY, JSON.stringify({ ...s, messages: s.messages.slice(-KEEP_MESSAGES) }))
-  } catch {
-    // not saved: harmless
-  }
+  activeChat = { ...s, messages: s.messages.slice(-KEEP_MESSAGES) }
 }
 
 export function freshChat(): Saved {
@@ -93,6 +84,7 @@ export async function sendChat(
   }
   const json = (await res.json().catch(() => null)) as { messages?: ServerMessage[]; error?: string } | null
   if (!res.ok || !json?.messages) {
+    if (res.status === 503 && json?.error) throw new Error(`Письмо не отправлено: ${json.error}. Телефон: ${PHONE}.`)
     throw new Error(res.status === 429 && json?.error ? `Кот не успевает: ${json.error}.` : CHAT_FAILED)
   }
   let chips: string[] | null = null

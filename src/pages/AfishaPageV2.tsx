@@ -1,10 +1,10 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import type { AfishaItem } from '../types/content'
 import { upcomingAfisha } from '../data/afisha'
 import { shows } from '../data/shows'
 import { PrintFilters, BTN, RoughFrame, WRAP } from '../components/home2/parts'
-import { Torn } from '../components/home2/paper'
+import { Torn, TornSheet } from '../components/home2/paper'
 import { TICKETS_URL, heroShows, longDate, showPath } from '../components/home2/homeData'
 import { PosterArt } from '../components/home2/ShowPoster'
 import { SwallowIcon } from '../components/ui/SwallowIcon'
@@ -295,8 +295,46 @@ function Months({
 export default function AfishaPageV2() {
   const [theme, setThemeState] = useState<Theme>(readTheme)
   const [month, setMonth] = useState(months[0] ?? '')
+  const [useTicketWidget, setUseTicketWidget] = useState<boolean | null>(null)
   const items = upcomingAfisha.filter((i) => i.mon === month)
   const dark = theme === 'dark'
+
+  useEffect(() => {
+    if (!TICKETS_URL) return
+    let active = true
+    let widgetShown = false
+    const check = async () => {
+      let available = import.meta.env.DEV
+      try {
+        const response = await fetch('/afisha-status.json', {
+          cache: 'no-store',
+          signal: AbortSignal.timeout(5000),
+        })
+        if (response.ok) {
+          const status = await response.json()
+          // The hourly timer can start a few minutes late.
+          const age = Date.now() - Date.parse(status.checkedAt)
+          available = status.available === true && age < 70 * 60_000
+        }
+      } catch {
+        // The general widget remains usable when the status cannot be read.
+      }
+      if (!active) return
+      if (available && widgetShown) {
+        // The session list is compiled into the page. Get the new build.
+        window.location.reload()
+        return
+      }
+      widgetShown = !available
+      setUseTicketWidget(widgetShown)
+    }
+    void check()
+    const timer = window.setInterval(check, 60_000)
+    return () => {
+      active = false
+      window.clearInterval(timer)
+    }
+  }, [])
 
   const [fading, setFading] = useState(false)
   const setTheme = (t: Theme) => {
@@ -364,7 +402,36 @@ export default function AfishaPageV2() {
         <div
           className={`${WRAP} relative py-14 transition-opacity duration-200 md:py-16 ${dark ? 'text-paper' : 'text-ink'} ${fading ? 'opacity-0' : 'opacity-100'}`}
         >
-          {schedule}
+          {useTicketWidget ? (
+            <div className="relative flex flex-col gap-8 pt-5 sm:gap-0">
+              <img
+                src={starSvg}
+                alt=""
+                className={`pointer-events-none absolute -top-8 right-1 hidden h-11 w-11 md:block ${dark ? 'invert' : ''}`}
+              />
+              <a
+                href={TICKETS_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                data-ticket-direct
+                className="inline-flex min-h-11 items-center gap-2 self-start text-sm font-medium underline underline-offset-4 sm:order-last sm:mt-4 sm:text-base"
+              >
+                Открыть в Билетоне
+                <span aria-hidden="true">↗</span>
+              </a>
+              <div className="relative isolate p-3 drop-shadow-[0_8px_14px_rgba(0,0,0,0.22)] sm:p-5 lg:p-7">
+                <TornSheet color="text-paper" seed={405} m={9} className="absolute -inset-1.5 -z-10" />
+                <span className="bg-brand-red text-paper font-heading absolute -top-5 left-2.5 px-3 py-1.5 text-[16px] font-bold tracking-wide uppercase sm:left-5 sm:px-4 md:text-[21px] lg:left-7">
+                  Выберите спектакль
+                </span>
+                <iframe
+                  title="Афиша и билеты на Билетоне"
+                  src={TICKETS_URL}
+                  className="mt-5 block h-[65svh] min-h-[280px] w-full border-0 bg-white sm:mt-3 sm:h-[75dvh] sm:min-h-[420px]"
+                />
+              </div>
+            </div>
+          ) : (useTicketWidget === false || !TICKETS_URL || typeof window === 'undefined') ? schedule : null}
         </div>
       </section>
 

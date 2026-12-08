@@ -15,6 +15,7 @@
 // Without SMTP_HOST the outbox still fills up and nothing is sent: turning mail
 // on later delivers what has accumulated.
 
+import { fileURLToPath } from 'node:url'
 import nodemailer from 'nodemailer'
 
 const RETRY_MS = [60e3, 5 * 60e3, 15 * 60e3, 60 * 60e3]
@@ -29,7 +30,7 @@ export function mailConfig(env) {
   if (!env.SMTP_HOST || !env.SMTP_USER || !env.SMTP_PASS) return null
   const port = Number(env.SMTP_PORT || 465)
   return {
-    transport: { host: env.SMTP_HOST, port, secure: port === 465, auth: { user: env.SMTP_USER, pass: env.SMTP_PASS } },
+    transport: { host: env.SMTP_HOST, port, secure: port === 465, connectionTimeout: 10_000, greetingTimeout: 10_000, socketTimeout: 20_000, auth: { user: env.SMTP_USER, pass: env.SMTP_PASS } },
     from: env.MAIL_FROM || `Бот театра «Ключ» <${env.SMTP_USER}>`,
     leadsTo: env.LEADS_EMAIL_TO || env.SMTP_USER,
     devTo: env.DEV_EMAIL_TO || '',
@@ -37,6 +38,13 @@ export function mailConfig(env) {
 }
 
 // ---- what a letter about a lead says
+
+const LEAD_LOGO = {
+  filename: 'teatr-kluch.png',
+  path: fileURLToPath(new URL('../../assets/logo-wordmark.png', import.meta.url)),
+  cid: 'kluch-wordmark@teatrkluch.ru',
+  contentDisposition: 'inline',
+}
 
 function leadLines(lead) {
   const rows = []
@@ -59,13 +67,32 @@ export function leadLetter(lead, kind, at) {
   const rows = leadLines(lead)
   const where = ({ сайт: 'с формы на сайте', 'чат на сайте': 'из чата на сайте' }[lead.source] || 'из Telegram-бота') + ', ' + msk(at)
   const text = [head, what, where, '', ...rows.map(([k, v]) => (k ? k + ': ' : '') + v), '', 'Номер заявки: ' + lead.id].join('\n')
-  const html =
-    `<p style="font:15px/1.5 Arial,sans-serif;margin:0 0 4px"><b>${esc(head)}</b></p>` +
-    `<p style="font:18px/1.4 Arial,sans-serif;margin:0 0 4px"><b>${esc(what)}</b></p>` +
-    `<p style="font:13px Arial,sans-serif;color:#777;margin:0 0 14px">${esc(where)}</p>` +
-    `<table style="font:15px/1.5 Arial,sans-serif;border-collapse:collapse">` +
-    rows.map(([k, v]) => `<tr><td style="padding:3px 16px 3px 0;color:#777;vertical-align:top">${esc(k)}</td><td style="padding:3px 0">${k === 'Телефон' ? `<a href="tel:${esc(String(v).replace(/[^+\d]/g, ''))}">${esc(v)}</a>` : esc(v)}</td></tr>`).join('') +
-    `</table><p style="font:12px Arial,sans-serif;color:#999;margin-top:18px">Номер заявки: ${esc(lead.id)}</p>`
+  const courseSignup = head === 'Новая заявка' && (what === 'Курсы' || what.startsWith('Курсы ('))
+  const title = courseSignup ? 'Новая заявка на курсы' : head
+  const directionLine = courseSignup && what === 'Курсы'
+    ? ''
+    : `<p style="margin:0 0 12px;font-size:16px">${esc(what)}</p>`
+  const details = rows.map(([label, value]) => {
+    const body = esc(value).replace(/\r\n?|\n/g, '<br>')
+    const content = label === 'Телефон'
+      ? `<a href="tel:${String(value).replace(/[^+\d]/g, '')}" style="color:#0b54a0;text-decoration:underline">${body}</a>`
+      : body
+    return `<tr>
+      <th scope="row" width="32%" align="left" valign="top" style="min-width:7em;padding:6px 12px 6px 0;overflow-wrap:anywhere">${esc(label)}</th>
+      <td valign="top" style="padding:6px 0;overflow-wrap:anywhere;word-break:break-word">${content}</td>
+    </tr>`
+  }).join('')
+  const html = `<table role="presentation" width="100%" cellspacing="0" cellpadding="0" bgcolor="#f6f0e0" lang="ru" style="width:100%;max-width:620px;border-collapse:collapse;background-color:#f6f0e0;color:#1a1a1a;font-family:Arial,sans-serif">
+    <tr><td bgcolor="#1a1a1a" style="padding:18px 22px;background-color:#1a1a1a">
+      <img src="cid:${LEAD_LOGO.cid}" width="192" alt="Театр «Ключ»" style="display:block;width:192px;max-width:100%;height:auto;border:0;color:#f6f0e0;font:bold 18px Arial,sans-serif">
+    </td></tr>
+    <tr><td style="padding:22px">
+      <h1 style="margin:0 0 14px;font-size:28px;line-height:1.15">${esc(title)}</h1>
+      ${directionLine}
+      <table width="100%" cellspacing="0" cellpadding="0" style="border-collapse:collapse;font-size:16px;line-height:1.45">${details}</table>
+      <p style="margin:20px 0 0;padding-top:12px;border-top:1px solid #1a1a1a;font-size:13px;line-height:1.45">Заявка №${esc(lead.id)} · ${esc(where)}</p>
+    </td></tr>
+  </table>`
   return { to: 'leads', subject, text, html }
 }
 
@@ -121,12 +148,15 @@ export function devMail(store, env, text, nowMs = Date.now()) {
 export function createMailer({ env, store, log, notify = null, transportFor = (t) => nodemailer.createTransport(t), now = () => Date.now() }) {
   const cfg = mailConfig(env)
   const transport = cfg ? transportFor(cfg.transport) : null
+  const skipLeadMail = env.LEADS_CHANNEL === 'tracker'
   let busy = false
 
   async function sendNow({ to, subject, text, html, attachments }) {
     if (!transport) throw new Error('почта не настроена (SMTP_HOST, SMTP_USER, SMTP_PASS)')
     const address = to === 'dev' ? cfg.devTo : to === 'leads' ? cfg.leadsTo : to
     if (!address) return 'пропущено: нет адреса'
+    // The outbox stores HTML, so add its inline logo whenever the message is sent or retried.
+    if (html?.includes(`src="cid:${LEAD_LOGO.cid}"`)) attachments = [...(attachments || []), LEAD_LOGO]
     await transport.sendMail({ from: cfg.from, to: address, subject, text, html: html || undefined, attachments })
     return 'отправлено'
   }
@@ -137,7 +167,7 @@ export function createMailer({ env, store, log, notify = null, transportFor = (t
     if (busy || !transport) return
     busy = true
     try {
-      for (const m of store.dueMail(now())) {
+      for (const m of store.dueMail(now(), skipLeadMail)) {
         const notice = notify && m.tries === 0 && m.to === 'leads' ? leadNotice(m.subject) : null
         if (notice) notify(notice).catch((e) => log('уведомление не ушло:', e.message))
         try {

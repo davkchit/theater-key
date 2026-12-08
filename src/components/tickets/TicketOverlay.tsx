@@ -27,7 +27,7 @@ export function TicketOverlay() {
       if (e.defaultPrevented || e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey)
         return
       const a = (e.target as Element | null)?.closest?.('a[href]') as HTMLAnchorElement | null
-      if (!a || !WIDGET.test(a.href) || a.closest('[data-ticket-overlay]')) return
+      if (!a || !WIDGET.test(a.href) || a.closest('[data-ticket-overlay], [data-ticket-direct]')) return
       e.preventDefault()
       setUrl(a.href)
     }

@@ -15,6 +15,7 @@ import { openStore } from './store.mjs'
 import { createTurn } from './turn.mjs'
 import { createSiteApi } from './site.mjs'
 import { createMailer, leadLetter } from './mail.mjs'
+import { createTracker, trackerFeedback } from './tracker.mjs'
 import { leadsCsv } from './csv.mjs'
 import { createWebChat } from './webchat.mjs'
 import { digestRequest } from './journal.mjs'
@@ -35,14 +36,14 @@ const withDirections = {
 }
 let updateId = 1000
 
-function rig({ llm, parser = false, know = knowledge, extraEnv = {} } = {}) {
+function rig({ llm, parser = false, know = knowledge, extraEnv = {}, trackerEnabled = false } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kluch-test-'))
   const store = openStore(dir)
   const sent = []
   const logs = []
   const env = { ADMIN_CHAT_ID: ADMIN, BOT_PARSER: parser ? '1' : '0', LLM_MODEL: 'm', LLM_PARSER_MODEL: 'p', ...extraEnv }
   const turn = createTurn({
-    env, lib, store,
+    env, lib, store, trackerEnabled,
     getKnowledge: () => know,
     llm: llm || (async () => { throw new Error('модель не должна вызываться') }),
     send: async (item) => { sent.push(item) },
@@ -803,12 +804,35 @@ test('выйти из анкеты можно на любом шаге: кноп
 
 // ---- stage 3: leads from the site, mail, CSV
 
-function siteRig(know = knowledge) {
+function siteRig(know = knowledge, sendWebsiteMail) {
   const t = rig()
-  const api = createSiteApi({ env: { ADMIN_CHAT_ID: ADMIN }, lib, store: t.store, getKnowledge: () => know, send: async (item) => { t.sent.push(item) }, log: () => {} })
+  const api = createSiteApi({ env: { ADMIN_CHAT_ID: ADMIN }, lib, store: t.store, getKnowledge: () => know, send: async (item) => { t.sent.push(item) }, log: () => {}, sendWebsiteMail })
   return { ...t, api }
 }
 const courseLead = (over = {}) => ({ form: 'course', consent: true, fields: { Курс: 'Детский', Имя: 'Ольга', 'Имя ребёнка': 'Маша', 'Возраст ребёнка': '8', Телефон: '8 906 111-22-33', Email: 'olga@mail.ru', Согласие: 'да' }, ...over })
+
+test('форма сайта ждёт отправки письма, разрешает повтор и оставляет базу пустой', async () => {
+  const letters = []
+  let available = false
+  const t = siteRig(knowledge, async (letter) => {
+    if (!available) throw new Error('SMTP unavailable')
+    letters.push(letter)
+  })
+  try {
+    assert.equal((await t.api.lead(courseLead(), '1.1.1.1')).status, 503)
+    available = true
+    assert.equal((await t.api.lead(courseLead(), '1.1.1.1')).status, 200)
+    assert.equal(letters.length, 1)
+    assert.match(letters[0].text, /Имя: Ольга/)
+    assert.match(letters[0].text, /\+7 906 111-22-33/)
+    for (const table of ['leads', 'outbox', 'tracker_outbox']) {
+      assert.equal(t.store.db.prepare(`SELECT count(*) AS n FROM ${table}`).get().n, 0, table)
+    }
+    assert.deepEqual(t.sent, [])
+  } finally {
+    t.close()
+  }
+})
 
 test('заявка с сайта: в той же базе, письмо в очереди, карточка админу', async () => {
   const t = siteRig()
@@ -877,6 +901,165 @@ test('заявка из бота тоже ставит письмо в очер�
   assert.match(mail[0].subject, /^Заявка: Курсы, Марина$/)
   assert.match(mail[0].text, /из Telegram-бота/)
   t.close()
+})
+
+const trackerEnv = {
+  LEADS_CHANNEL: 'tracker', TRACKER_QUEUE: 'KLUC', TRACKER_ORG_ID: 'test-org',
+  TRACKER_OAUTH_TOKEN: 'test-token', TG_NOTIFY_CHAT: '100,200',
+}
+
+test('Трекер: заявка с сайта переживает потерю ответа на создание карточки и сбой Telegram', async () => {
+  const t = rig()
+  try {
+    const api = createSiteApi({
+      env: { ADMIN_CHAT_ID: ADMIN }, trackerEnabled: true, lib, store: t.store, getKnowledge: () => knowledge,
+      send: () => assert.fail('заявка не должна отправляться в старый чат'), log: () => {},
+    })
+    const lead = await api.lead(courseLead(), 'site-test')
+    assert.equal(lead.status, 200)
+    assert.equal(t.store.trackerPending(), 1)
+    assert.equal(t.store.dueMail(Date.now()).length, 0)
+    const cards = new Map()
+    const notices = []
+    let attempts = 0
+    let clock = Date.now()
+    const options = {
+      env: trackerEnv, store: t.store, log: () => {}, now: () => clock,
+      fetchTracker: async (url, req) => {
+        assert.equal(req.headers['X-Cloud-Org-ID'], 'test-org')
+        const body = JSON.parse(req.body)
+        if (url.endsWith('/issues?notify=false')) {
+          attempts++
+          assert.equal(body.queue, 'KLUC')
+          assert.match(body.description, /Ольга/)
+          assert.match(body.description, /olga@mail\.ru/)
+          if (cards.has(body.unique)) return new Response(null, { status: 409 })
+          cards.set(body.unique, { key: 'KLUC-1', tags: body.tags })
+          throw new Error('ответ потерялся после записи')
+        }
+        assert.match(url, /\/_search\?perPage=2$/)
+        assert.equal(body.filter.tags, 'kluch-' + lead.body.id.toLowerCase())
+        return Response.json([cards.get(body.filter.tags)])
+      },
+      sendNotice: async (chat, text) => {
+        assert.equal(text, '📩 Новая заявка\nhttps://tracker.yandex.ru/KLUC-1')
+        notices.push(chat)
+        return chat === '100' || notices.filter((to) => to === '200').length > 1
+      },
+    }
+    await createTracker(options).flush()
+    assert.equal(t.store.trackerPending(), 1)
+    assert.deepEqual(notices, [])
+
+    clock += 60e3
+    await createTracker(options).flush()
+    assert.equal(t.store.trackerPending(), 0)
+    assert.equal(t.store.trackerKey(lead.body.id), 'KLUC-1')
+    assert.deepEqual(notices, ['100', '200'])
+
+    clock += 60e3
+    await createTracker(options).flush()
+    assert.deepEqual(notices, ['100', '200', '200'])
+    assert.equal(attempts, 2)
+    assert.equal(cards.size, 1)
+    assert.equal(t.store.dueTrackerNotices(clock).length, 0)
+    assert.equal(t.store.db.prepare('SELECT description FROM tracker_outbox').get().description, '')
+  } finally { t.close() }
+})
+
+test('Трекер: заявка из чата, напоминание и отмена идут в одну карточку, отзыв в отдельную', async () => {
+  const t = rig({ trackerEnabled: true })
+  try {
+    await t.say(401, 'запишите дочку, ей 7')
+    await t.tap(401, 'consent:yes')
+    await t.say(401, 'Марина')
+    await t.say(401, '7')
+    await t.say(401, '89061234567')
+    await t.tap(401, 'confirm:yes')
+    await t.say(401, 'мне не перезвонили')
+    await t.tap(401, 'mylead:cancel')
+    await t.tap(402, 'feedback:start')
+    await t.say(402, 'Кресла неудобные, телефон 89061234567')
+    assert.equal(t.store.dueMail(Date.now()).length, 0)
+    assert.ok(t.sent.every((item) => item.payload.chat_id !== ADMIN))
+    const calls = []
+    const notices = []
+    const tracker = createTracker({
+      env: { ...trackerEnv, TG_NOTIFY_CHAT: '100' }, store: t.store, log: () => {},
+      fetchTracker: async (url, req) => {
+        const body = JSON.parse(req.body)
+        calls.push({ url, method: req.method, body })
+        if (req.method === 'PATCH') return new Response(null, { status: 200 })
+        return Response.json({ key: body.tags.includes('отзыв') ? 'KLUC-2' : 'KLUC-1' })
+      },
+      sendNotice: async (_chat, text) => { notices.push(text); return true },
+    })
+    assert.equal(t.store.trackerPending(), 4)
+    for (let i = 0; i < 3; i++) await tracker.flush()
+    assert.equal(t.store.trackerPending(), 0)
+    assert.deepEqual(calls.map((x) => x.method), ['POST', 'POST', 'PATCH', 'PATCH'])
+    assert.match(calls[0].body.description, /Марина/)
+    assert.match(calls[1].body.description, /Кресла неудобные/)
+    assert.ok(calls.slice(2).every((x) => x.url.endsWith('/KLUC-1')))
+    assert.match(calls[2].body.description, /ждёт звонка/)
+    assert.deepEqual(calls[3].body.tags, { add: ['отменена-клиентом'] })
+    assert.ok(calls.slice(2).every((x) => !('status' in x.body)))
+    assert.equal(t.store.db.prepare('SELECT status FROM leads').get().status, 'отменена клиентом')
+    assert.equal(notices.length, 4)
+    assert.doesNotMatch(notices.join(' '), /Марина|Кресла|8906/)
+  } finally { t.close() }
+})
+
+test('Трекер: недельная сводка считает события за прошлую неделю и повторяет только сбойному чату', async () => {
+  const t = rig()
+  try {
+    const from = '2026-09-13T21:00:00.000Z'
+    const to = '2026-09-20T21:00:00.000Z'
+    const api = createSiteApi({
+      env: {}, trackerEnabled: true, lib, store: t.store, getKnowledge: () => knowledge,
+      send: async () => {}, log: () => {}, now: () => Date.parse(from),
+    })
+    await api.lead(courseLead(), 'site-test')
+    t.store.commit({
+      chats: [], statuses: [], unanswered: [], leads: [{ lead_id: 'NEXT-WEEK', created_at: to, updated_at: to }],
+      tracker: [trackerFeedback({ at: from, chatId: 'w1', text: 'Секретный текст' })],
+    })
+    const notices = []
+    const tracker = createTracker({
+      env: trackerEnv, store: t.store, log: () => {},
+      fetchTracker: () => assert.fail('сводка не должна создавать карточки'),
+      sendNotice: async (chat, text) => {
+        notices.push({ chat, text })
+        return chat === '100' || notices.filter((n) => n.chat === '200').length > 1
+      },
+    })
+    for (let i = 0; i < 3; i++) await tracker.weekly('2026-09-21', from, to)
+    assert.deepEqual(notices.map((n) => n.chat), ['100', '200', '200'])
+    assert.match(notices[0].text, /Новые заявки: 1\nОтзывы: 1\nОтмены: 0/)
+    assert.doesNotMatch(notices[0].text, /Ольга|Секретный текст/)
+  } finally { t.close() }
+})
+
+test('в режиме Трекера старые письма о заявках ждут, служебные письма отправляются', async () => {
+  const t = rig()
+  try {
+    const at = new Date().toISOString()
+    t.store.commit({
+      chats: [], statuses: [], unanswered: [], leads: [],
+      mail: [
+        { at, to: 'leads', subject: 'Заявка: Курсы, Тест', text: 'контакты' },
+        { at, to: 'leads', subject: 'Сайт «Ключ»: афиша и Билетон', text: 'служебное' },
+      ],
+    })
+    const sent = []
+    const mailer = createMailer({
+      env: { LEADS_CHANNEL: 'tracker', SMTP_HOST: 'smtp.test', SMTP_USER: 'test@invalid', SMTP_PASS: 'x' },
+      store: t.store, log: () => {}, transportFor: () => ({ sendMail: async (letter) => sent.push(letter) }),
+    })
+    await mailer.flush()
+    assert.deepEqual(sent.map((m) => m.subject), ['Сайт «Ключ»: афиша и Билетон'])
+    assert.deepEqual(t.store.dueMail(Date.now()).map((m) => m.subject), ['Заявка: Курсы, Тест'])
+  } finally { t.close() }
 })
 
 test('почта: письмо уходит, при сбое повторяется позже и не теряется', async () => {
@@ -1045,7 +1228,7 @@ test('выгрузка для Excel: BOM, точка с запятой, форм
 
 // ---- the chat window on the site
 
-function webRig({ llm } = {}) {
+function webRig({ llm, sendWebsiteMail } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kluch-web-'))
   const store = openStore(dir)
   const telegram = []
@@ -1053,7 +1236,7 @@ function webRig({ llm } = {}) {
   const send = (item) => webchat.route(item, async (i) => { telegram.push(i); return true })
   const env = { ADMIN_CHAT_ID: ADMIN, BOT_PARSER: '0', LLM_MODEL: 'm' }
   const turn = createTurn({
-    env, lib, store,
+    env, lib, store, sendWebsiteMail,
     getKnowledge: () => knowledge,
     llm: llm || (async () => { throw new Error('модель не должна вызываться') }),
     send,
@@ -1179,6 +1362,37 @@ test('чат на сайте: запись до конца кнопками, з�
   const mail = w.store.db.prepare('SELECT text FROM outbox').get()
   assert.match(mail.text, /из чата на сайте/)
   w.close()
+})
+
+test('веб-чат повторяет отправку заявки после сбоя SMTP без записи в SQLite', async () => {
+  const letters = []
+  let available = false
+  const w = webRig({ sendWebsiteMail: async (letter) => {
+    if (!available) throw new Error('SMTP unavailable')
+    letters.push(letter)
+  } })
+  try {
+    for (const body of [
+      { text: 'запишите дочку, ей 7' }, { tap: 'consent:yes' },
+      { text: 'Марина' }, { text: '7' }, { text: '89061234567' },
+    ]) {
+      assert.equal((await w.post(body)).status, 200)
+    }
+    const confirm = { tap: 'confirm:yes' }
+    assert.equal((await w.post(confirm)).status, 503)
+    available = true
+    assert.equal((await w.post(confirm)).status, 200)
+    assert.equal(letters.length, 1)
+    assert.match(letters[0].text, /из чата на сайте/)
+    assert.match(letters[0].text, /Имя: Марина/)
+    assert.match(letters[0].text, /\+7 906 123-45-67/)
+    assert.deepEqual(w.telegram, [])
+    for (const table of ['chats', 'leads', 'outbox', 'tracker_outbox', 'turns', 'unanswered']) {
+      assert.equal(w.store.db.prepare(`SELECT count(*) AS n FROM ${table}`).get().n, 0, table)
+    }
+  } finally {
+    w.close()
+  }
 })
 
 test('чат на сайте: чужая сессия и кнопки админа не проходят', async () => {

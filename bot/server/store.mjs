@@ -33,6 +33,13 @@ export function openStore(dataDir) {
       subject TEXT, text TEXT, html TEXT, tries INTEGER DEFAULT 0,
       next_at INTEGER, sent_at TEXT, last_error TEXT
     );
+    CREATE TABLE IF NOT EXISTS tracker_outbox (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, reference TEXT NOT NULL, kind TEXT NOT NULL,
+      created_at TEXT NOT NULL, summary TEXT NOT NULL, description TEXT NOT NULL,
+      issue_key TEXT, notified_at TEXT, notified_chats TEXT NOT NULL DEFAULT '[]',
+      tries INTEGER NOT NULL DEFAULT 0, next_at INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX IF NOT EXISTS tracker_outbox_reference ON tracker_outbox (reference, id);
     -- what visitors open in the site's cat: questions only, no personal data
     CREATE TABLE IF NOT EXISTS events (
       id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT, kind TEXT, data TEXT
@@ -59,9 +66,29 @@ export function openStore(dataDir) {
     status: db.prepare('UPDATE leads SET status = ?, status_by = ?, updated_at = ? WHERE lead_id = ?'),
     unanswered: db.prepare('INSERT INTO unanswered (asked_at, chat_id, question) VALUES (?, ?, ?)'),
     mail: db.prepare('INSERT INTO outbox (created_at, to_whom, subject, text, html, next_at) VALUES (?, ?, ?, ?, ?, 0)'),
-    due: db.prepare('SELECT * FROM outbox WHERE sent_at IS NULL AND next_at IS NOT NULL AND next_at <= ? ORDER BY id LIMIT 20'),
+    due: db.prepare(`SELECT * FROM outbox WHERE sent_at IS NULL AND next_at <= ?
+      AND NOT (? AND to_whom = 'leads' AND (
+        subject LIKE 'Заявка: %' OR subject LIKE 'Отмена: %' OR subject LIKE 'Ждёт звонка: %'
+        OR subject LIKE 'Дополнение: %' OR subject LIKE 'Отзыв из чата: %'
+      )) ORDER BY id LIMIT 20`),
     sent: db.prepare('UPDATE outbox SET sent_at = ?, last_error = NULL WHERE id = ?'),
     failed: db.prepare('UPDATE outbox SET tries = ?, next_at = ?, last_error = ? WHERE id = ?'),
+    tracker: db.prepare('INSERT INTO tracker_outbox (reference, kind, created_at, summary, description) VALUES (?, ?, ?, ?, ?)'),
+    trackerDue: db.prepare(`SELECT * FROM tracker_outbox AS job WHERE issue_key IS NULL AND next_at <= ?
+      AND NOT EXISTS (SELECT 1 FROM tracker_outbox AS prior
+        WHERE prior.reference = job.reference AND prior.id < job.id AND prior.issue_key IS NULL)
+      ORDER BY id LIMIT 20`),
+    trackerKey: db.prepare('SELECT issue_key FROM tracker_outbox WHERE reference = ? AND issue_key IS NOT NULL ORDER BY id DESC LIMIT 1'),
+    trackerSaved: db.prepare("UPDATE tracker_outbox SET issue_key = ?, summary = '', description = '', tries = 0, next_at = 0 WHERE id = ?"),
+    trackerNotices: db.prepare('SELECT * FROM tracker_outbox WHERE issue_key IS NOT NULL AND notified_at IS NULL AND next_at <= ? ORDER BY id LIMIT 20'),
+    trackerNoticeProgress: db.prepare('UPDATE tracker_outbox SET notified_chats = ? WHERE id = ?'),
+    trackerNotified: db.prepare('UPDATE tracker_outbox SET notified_at = ? WHERE id = ?'),
+    trackerRetry: db.prepare('UPDATE tracker_outbox SET tries = ?, next_at = ? WHERE id = ?'),
+    trackerPending: db.prepare('SELECT count(*) AS n FROM tracker_outbox WHERE issue_key IS NULL'),
+    trackerWeek: db.prepare(`SELECT
+      (SELECT count(*) FROM leads WHERE created_at >= ? AND created_at < ?) AS leads,
+      (SELECT count(*) FROM tracker_outbox WHERE kind = 'feedback' AND created_at >= ? AND created_at < ?) AS feedback,
+      (SELECT count(*) FROM tracker_outbox WHERE kind = 'cancel' AND created_at >= ? AND created_at < ?) AS cancelled`),
     event: db.prepare('INSERT INTO events (at, kind, data) VALUES (?, ?, ?)'),
     turn: db.prepare(
       'INSERT INTO turns (at, chat, kind, text, step_before, parser, answered_by, signals, buttons, step_after, outcome, reply, data_version) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
@@ -106,6 +133,7 @@ export function openStore(dataDir) {
         for (const s of plan.statuses) q.status.run(s.status, s.status_by, s.updated_at, s.lead_id)
         for (const u of plan.unanswered) q.unanswered.run(u.asked_at, u.chat_id, u.question)
         for (const m of plan.mail || []) q.mail.run(m.at, m.to, m.subject, m.text, m.html || '')
+        for (const j of plan.tracker || []) q.tracker.run(j.reference, j.kind, j.at, j.summary, j.description)
         for (const t of plan.turns || []) q.turn.run(t.at, t.chat, t.kind, t.text, t.step_before, t.parser, t.answered_by, t.signals, t.buttons, t.step_after, t.outcome, t.reply, t.data_version)
         db.exec('COMMIT')
       } catch (e) {
@@ -113,12 +141,21 @@ export function openStore(dataDir) {
         throw e
       }
     },
-    dueMail(nowMs) {
-      return q.due.all(nowMs).map((r) => ({ id: r.id, to: r.to_whom, subject: r.subject, text: r.text, html: r.html, tries: r.tries }))
+    dueMail(nowMs, skipLeadMail = false) {
+      return q.due.all(nowMs, Number(skipLeadMail)).map((r) => ({ id: r.id, to: r.to_whom, subject: r.subject, text: r.text, html: r.html, tries: r.tries }))
     },
     mailSent(id, nowMs) { q.sent.run(new Date(nowMs).toISOString(), id) },
     // next = null: given up, stays in the table for the record
     mailFailed(id, tries, next, error) { q.failed.run(tries, next, error, id) },
+    dueTracker(nowMs) { return q.trackerDue.all(nowMs) },
+    trackerKey(reference) { return q.trackerKey.get(reference)?.issue_key },
+    trackerSaved(id, key) { q.trackerSaved.run(key, id) },
+    dueTrackerNotices(nowMs) { return q.trackerNotices.all(nowMs) },
+    trackerNoticeProgress(id, chats) { q.trackerNoticeProgress.run(JSON.stringify(chats), id) },
+    trackerNotified(id, nowMs) { q.trackerNotified.run(new Date(nowMs).toISOString(), id) },
+    trackerRetry(id, tries, next) { q.trackerRetry.run(tries, next, id) },
+    trackerPending() { return q.trackerPending.get().n },
+    trackerWeek(from, to) { return q.trackerWeek.get(from, to, from, to, from, to) },
     addEvent(kind, data) { q.event.run(new Date().toISOString(), kind, JSON.stringify(data)) },
     pruneTurns(beforeIso) { return q.pruneTurns.run(beforeIso).changes },
     // a chat keeps its last replies, and a sent letter a lead's name and phone;

@@ -69,12 +69,14 @@ export function ChatPanel({ onClose }: ChatPanelProps) {
   const exchange = async (
     body: { start: true } | { text: string } | { tap: string },
     session = chat.session,
+    onFailure?: () => void,
   ) => {
     setBusy(true)
     try {
       const r = await sendChat(session, body)
       push(r.messages, r.chips)
     } catch (e) {
+      onFailure?.()
       push([{ id: messageId(), from: 'system', html: (e as Error).message }])
     } finally {
       setBusy(false)
@@ -97,7 +99,7 @@ export function ChatPanel({ onClose }: ChatPanelProps) {
     if (!t || busy) return
     push([{ id: messageId(), from: 'me', html: t }])
     setText('')
-    void exchange({ text: t })
+    void exchange({ text: t }, chat.session, () => setText((current) => current || t))
   }
 
   const tap = (msg: ChatMessage, data: string, label: string) => {
@@ -107,7 +109,12 @@ export function ChatPanel({ onClose }: ChatPanelProps) {
       messages: c.messages.map((m) => (m.id === msg.id ? { ...m, used: true } : m)),
     }))
     push([{ id: messageId(), from: 'me', html: label }])
-    void exchange({ tap: data })
+    void exchange({ tap: data }, chat.session, () => {
+      setChat((c) => ({
+        ...c,
+        messages: c.messages.map((m) => (m.id === msg.id ? { ...m, used: false } : m)),
+      }))
+    })
   }
 
   const restart = () => {

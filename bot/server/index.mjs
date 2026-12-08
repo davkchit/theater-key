@@ -15,6 +15,7 @@
 //   BOT_DATA_DIR      where kluch.sqlite and bot.log live (default bot/data)
 //   BOT_PORT, BOT_HOST
 //   SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, LEADS_EMAIL_TO, DEV_EMAIL_TO   (see mail.mjs)
+//   LEADS_CHANNEL=tracker, TRACKER_QUEUE, TRACKER_ORG_ID, TRACKER_OAUTH_TOKEN  (see tracker.mjs)
 //   ALLOWED_ORIGINS   sites allowed to post leads from a browser, comma-separated
 //   TRUST_PROXY=1     behind nginx/caddy: take the visitor's address from X-Forwarded-For
 //   TG_NOTIFY_TOKEN, TG_NOTIFY_CHAT   a Telegram bot that only says «пришла
@@ -37,8 +38,9 @@ import { createSiteApi } from './site.mjs'
 import { leadsCsv } from './csv.mjs'
 import { KEEP_DAYS, digestRequest, turnsCsv, turnsSummary } from './journal.mjs'
 import { createWebChat } from './webchat.mjs'
+import { createTracker } from './tracker.mjs'
 
-const env = { ...loadEnv(), ...Object.fromEntries(Object.entries(process.env).filter(([k]) => /^(TELEGRAM|ADMIN|LLM|YANDEX|SITE_URL|BOT_|KNOWLEDGE|SMTP|LEADS|MAIL_|DEV_EMAIL|ALLOWED_ORIGINS|TRUST_PROXY)/.test(k))) }
+const env = { ...loadEnv(), ...Object.fromEntries(Object.entries(process.env).filter(([k]) => /^(TELEGRAM|TG_NOTIFY_|TRACKER_|ADMIN|LLM|YANDEX|SITE_URL|BOT_|KNOWLEDGE|SMTP|LEADS|MAIL_|DEV_EMAIL|ALLOWED_ORIGINS|TRUST_PROXY)/.test(k))) }
 // the token is needed only to read Telegram; the site's chat and forms run
 // without it (BOT_POLL=0), and a cleaned-up settings file must not stop them
 if (!env.TELEGRAM_BOT_TOKEN && env.BOT_POLL !== '0') { console.error('нет TELEGRAM_BOT_TOKEN: впишите его в .env.bot или поставьте BOT_POLL=0 (без Telegram)'); process.exit(1) }
@@ -81,25 +83,33 @@ const llm = llmWithFallback({
 
 // a turn only queues its letters (outbox); they go out after the turn, see handleUpdate
 const notifyTg = env.TG_NOTIFY_TOKEN && env.TG_NOTIFY_CHAT ? createTelegram(env.TG_NOTIFY_TOKEN, redact, log) : null
+const sendNotice = notifyTg
+  ? (chat, text) => notifyTg.send({ method: 'sendMessage', payload: { chat_id: chat, text, disable_web_page_preview: true } })
+  : null
 const notify = notifyTg
   ? async (text) => {
       // from a Russian server Telegram often times out, half the calls in a
       // row: a few more rounds, a minute apart, before the notice is let go
       for (const chat of env.TG_NOTIFY_CHAT.split(',').map((c) => c.trim()).filter(Boolean)) {
         for (let round = 0; round < 4; round++) {
-          if (await notifyTg.send({ method: 'sendMessage', payload: { chat_id: chat, text } })) break
+          if (await sendNotice(chat, text)) break
           await new Promise((r) => setTimeout(r, 60e3))
         }
       }
     }
   : null
 const mailer = createMailer({ env, store, log, notify })
+const tracker = createTracker({ env, store, log, sendNotice })
+const flushOutbound = () => {
+  void mailer.flush()
+  void tracker.flush()
+}
 // the chat window on the site shares the turn: its own messages go back in the
 // HTTP reply, everything else (the admin chat) to Telegram, see webchat.mjs
 let webchat = null
 const send = (item) => (webchat ? webchat.route(item, tg.send) : tg.send(item))
-const turn = createTurn({ env, lib, store, getKnowledge: knowledge.get, llm, send, log })
-const site = createSiteApi({ env, lib, store, getKnowledge: knowledge.get, send: tg.send, log })
+const turn = createTurn({ env, lib, store, getKnowledge: knowledge.get, llm, send, log, trackerEnabled: tracker.enabled, sendWebsiteMail: mailer.sendNow })
+const site = createSiteApi({ env, lib, store, getKnowledge: knowledge.get, send: tg.send, log, trackerEnabled: tracker.enabled, sendWebsiteMail: mailer.sendNow })
 
 // ---- one line per chat: two quick messages from one person are answered in the
 // order they were sent (in n8n they ran side by side and could swap places)
@@ -124,7 +134,7 @@ async function handleUpdate(u) {
   if (seenUpdates.size > 500) seenUpdates.delete(seenUpdates.values().next().value)
   try {
     await inLane(chatOf(u), () => turn.handle(u))
-    mailer.flush()
+    flushOutbound()
   } catch (e) {
     log('ход не удался:', e.stack || e.message)
     await alarm('ход не удался: ' + String(e.message).slice(0, 200))
@@ -173,7 +183,7 @@ const ipOf = (req) => (env.TRUST_PROXY === '1' && String(req.headers['x-forwarde
 const server = http.createServer(async (req, res) => {
   const url = (req.url || '').split('?')[0]
   try {
-    if (url === '/health') return reply(req, res, 200, { ok: true, knowledge: knowledge.info(), lanes: lanes.size, mail: mailer.enabled })
+    if (url === '/health') return reply(req, res, 200, { ok: true, knowledge: knowledge.info(), lanes: lanes.size, mail: mailer.enabled, tracker: tracker.enabled, trackerPending: store.trackerPending() })
     // The site was just rebuilt (kluch-site-publish): read its knowledge now,
     // not up to ten minutes later, when a price changed in the admin was already
     // on the site and the cat still named the old one. Not under /api, so Caddy
@@ -196,7 +206,7 @@ const server = http.createServer(async (req, res) => {
       const body = await readJson(req)
       if (body === undefined) return reply(req, res, 413, { ok: false, error: 'слишком большая заявка' })
       const r = url === '/api/lead' ? await site.lead(body, ipOf(req)) : site.event(body, ipOf(req))
-      if (url === '/api/lead' && r.status === 200) mailer.flush()
+      if (url === '/api/lead' && r.status === 200) flushOutbound()
       return reply(req, res, r.status, r.body)
     }
     if (req.method === 'POST' && url === '/api/chat') {
@@ -204,7 +214,7 @@ const server = http.createServer(async (req, res) => {
       const body = await readJson(req, 4 * 1024)
       if (body === undefined) return reply(req, res, 413, { ok: false, error: 'слишком длинное сообщение' })
       const r = await webchat.handle(body, ipOf(req))
-      if (r.status === 200) mailer.flush()
+      if (r.status === 200) flushOutbound()
       return reply(req, res, r.status, r.body)
     }
     reply(req, res, 404, { ok: false })
@@ -220,17 +230,19 @@ server.on('error', (e) => {
 })
 server.listen(Number(env.BOT_PORT || 8787), env.BOT_HOST || '127.0.0.1')
 
-// ---- once a week the whole week's leads go to the mailbox as a file for Excel
+// ---- previous week's report, with weeks measured in Moscow time
 function weekKey(nowMs) {
   const d = new Date(nowMs + 3 * 3600e3) // Moscow
   const monday = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() - ((d.getUTCDay() + 6) % 7)))
   return { key: monday.toISOString().slice(0, 10), isMondayMorning: d.getUTCDay() === 1 && d.getUTCHours() >= 9 }
 }
 async function weeklyReport() {
-  if (!mailer.enabled || env.LEADS_WEEKLY_CSV === '0') return
   const w = weekKey(Date.now())
-  if (!w.isMondayMorning || store.getKv('weeklySent') === w.key) return
-  const from = new Date(Date.parse(w.key + 'T00:00:00+03:00') - 7 * 86400e3).toISOString()
+  if (!w.isMondayMorning) return
+  const monday = Date.parse(w.key + 'T00:00:00+03:00')
+  const from = new Date(monday - 7 * 86400e3).toISOString()
+  if (tracker.enabled) return tracker.weekly(w.key, from, new Date(monday).toISOString())
+  if (!mailer.enabled || env.LEADS_WEEKLY_CSV === '0' || store.getKv('weeklySent') === w.key) return
   const csv = leadsCsv(store.db, from)
   try {
     const text = 'Заявки за прошлую неделю во вложении. Файл открывается в Excel.' + unansweredSince(from)
@@ -399,8 +411,8 @@ process.on('SIGINT', stop)
 process.on('SIGTERM', stop)
 process.on('unhandledRejection', (e) => log('необработанная ошибка:', e && e.stack ? e.stack : e))
 
-// mail and the weekly report do not depend on Telegram
 mailer.start()
+tracker.start()
 weeklyReport()
 weeklyJournal()
 
